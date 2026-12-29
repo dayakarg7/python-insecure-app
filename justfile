@@ -14,6 +14,13 @@ image := "python-insecure-app"
 tag := "debian"
 timestamp := `date +%Y%m%d%H%M%S`
 
+lock_python := "3.13.16"
+lock_uv := "0.13.4"
+lock_index := "https://pypi.org/simple"
+lock_cutoff := "2026-12-29T22:45:00Z"
+lock_compile := "UV_NO_CONFIG=1 uv pip compile --python " + lock_python + " --python-platform x86_64-manylinux_2_39 --default-index " + lock_index + " --no-python-downloads --no-sources --only-binary=:all: --generate-hashes --no-header --upgrade --quiet --exclude-newer " + lock_cutoff
+lock_install := "--default-index " + lock_index + " --require-hashes --only-binary=:all:"
+
 # --------------------
 # Audit & Security
 # --------------------
@@ -107,23 +114,24 @@ test: install_dev check audit quicktest
 # --------------------
 # Dependencies
 # --------------------
-# Compile requirements
+# Regenerate reviewed locks; advance the cutoff only for a reviewed refresh.
 requirements:
-    uv pip compile --generate-hashes --no-header --quiet --resolver=backtracking --strip-extras --upgrade --output-file requirements/base.txt requirements/base.in
-    uv pip compile --generate-hashes --no-header --quiet --resolver=backtracking --strip-extras --upgrade --output-file requirements/common.txt requirements/common.in
-    uv pip compile --generate-hashes --no-header --quiet --resolver=backtracking --strip-extras --upgrade --output-file requirements/dev.txt requirements/dev.in
+    @test "$(uv --version | cut -d ' ' -f 2)" = "{{lock_uv}}" || { echo "Lock generation requires uv {{lock_uv}}" >&2; exit 1; }
+    cd requirements && {{lock_compile}} --output-file base.txt base.in
+    cd requirements && {{lock_compile}} --constraint base.txt --output-file common.txt common.in
+    cd requirements && {{lock_compile}} --constraint common.txt --output-file dev.txt dev.in
 
 # Install base requirements and dependencies
 install_base:
-    uv pip install -r requirements/base.txt
+    UV_NO_CONFIG=1 uv pip install {{lock_install}} --requirement requirements/base.txt
 
 # Install common requirements and dependencies
-install_common: requirements install_base
-    uv pip sync requirements/common.txt
+install_common: install_base
+    UV_NO_CONFIG=1 uv pip sync {{lock_install}} requirements/common.txt
 
 # Install dev requirements and dependencies
-install_dev: requirements install_base
-    uv pip sync requirements/dev.txt
+install_dev: install_base
+    UV_NO_CONFIG=1 uv pip sync {{lock_install}} requirements/dev.txt
 
 # --------------------
 # Tooling
@@ -152,7 +160,7 @@ venv:
 # --------------------
 # Run production server
 run: install_common
-    fastapi run app/main.py
+    fastapi run app/main.py --host 127.0.0.1
 
 # Run dev mode server
 run_dev: install_dev
