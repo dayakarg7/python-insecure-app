@@ -1,41 +1,62 @@
-"""The main file for a Python Insecure App."""
+"""FastAPI entry point for the greeting application."""
 
-import requests
-from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
-from jinja2 import Template
+from html import escape
+from typing import Annotated
 
-from app import config
+import httpx
+from fastapi import FastAPI, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse
 
-app = FastAPI(
-    title="Try Hack Me",
-    description="A sample project that will be hacked soon.",
-    version="0.0.1337",
-    debug=config.DEBUG,
-)
+from app.config import MAX_NAME_LENGTH, Settings, load_settings
+from app.public_ip import UNKNOWN_IP, PublicIpService
+from app.server_logging import safe_server_logging
 
 
-@app.get("/", response_class=HTMLResponse)
-async def try_hack_me(name: str = config.SUPER_SECRET_NAME):
-    """
-    Root endpoint that greets the user and provides a random text.
+def create_app(
+    settings: Settings | None = None,
+    *,
+    ip_transport: httpx.AsyncBaseTransport | None = None,
+) -> FastAPI:
+    """Create an app with independent settings and an optional test transport."""
+    settings = settings if settings is not None else load_settings()
+    ip_service = PublicIpService.from_settings(settings)
+    application = FastAPI(
+        title="Try Hack Me",
+        description="An anonymous greeting and optional public IP display.",
+        version="0.0.1337",
+        debug=settings.debug,
+        lifespan=safe_server_logging,
+    )
 
-    Args:
-        name (str, optional): Name of the user. Defaults to SUPER_SECRET_NAME.
+    @application.exception_handler(RequestValidationError)
+    async def validation_error(
+        _request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        # Keep the validation error shape without echoing rejected input.
+        detail = [
+            {key: error[key] for key in ("loc", "msg", "type")}
+            for error in exc.errors()
+        ]
+        return JSONResponse({"detail": detail}, status_code=422)
 
-    Returns:
-        str: HTML content with a greeting and a public ip response.
-    """
-    try:
-        # Get the public IP address from an external service
-        public_ip_response = requests.get(config.PUBLIC_IP_SERVICE_URL)
-        public_ip_response.raise_for_status()
-    except (requests.HTTPError, requests.exceptions.InvalidSchema):
-        public_ip = "Unknown"
-    else:
-        public_ip = public_ip_response.text
-    name = name or config.SUPER_SECRET_NAME
-    content = f"<h1>Hello, {name}!</h1><h2>Public IP: <code>{public_ip}</code></h2>"
-    # https://fastapi.tiangolo.com/advanced/custom-response/#return-a-response
-    # FIXME: return HTMLResponse(content)
-    return Template(content).render()
+    @application.get("/", response_class=HTMLResponse)
+    async def try_hack_me(
+        name: Annotated[str, Query(max_length=MAX_NAME_LENGTH)] = "",
+    ) -> HTMLResponse:
+        """Greet the visitor and show the verified upstream IP, if available."""
+        public_ip = (
+            await ip_service.lookup(transport=ip_transport)
+            if ip_service
+            else UNKNOWN_IP
+        )
+        greeting = escape(name or settings.default_greeting_name)
+        return HTMLResponse(
+            f"<h1>Hello, {greeting}!</h1>"
+            f"<h2>Public IP: <code>{escape(public_ip)}</code></h2>"
+        )
+
+    return application
+
+
+app = create_app()

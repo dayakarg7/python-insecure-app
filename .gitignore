@@ -165,6 +165,9 @@ cython_debug/
 # Requirements
 
 requirements/*.txt
+!requirements/base.txt
+!requirements/common.txt
+!requirements/dev.txt
 
 # Local
 *.bak
