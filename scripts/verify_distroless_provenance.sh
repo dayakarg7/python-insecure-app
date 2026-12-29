@@ -4,10 +4,22 @@ set -eu
 
 DOCKERFILE="Dockerfile.distroless"
 
-IMAGE=$(grep -E '^FROM .* AS distroless' "$DOCKERFILE" | awk '{print $2}')
-
-if [[ -z "$IMAGE" ]]; then
-	echo "❌ Error: could not find any base image in $DOCKERFILE"
+if ! IMAGE=$(awk '
+	toupper($1) == "FROM" {
+		image = ($2 ~ /^--platform=/ ? 3 : 2)
+		if (toupper($(image + 1)) == "AS" && tolower($(image + 2)) == "distroless") {
+			matches++
+			if (NF == image + 2 && $image !~ /^-/)
+				base = $image
+		}
+	}
+	END {
+		if (matches != 1 || base == "")
+			exit 1
+		print base
+	}
+' "$DOCKERFILE"); then
+	printf '❌ Error: expected one distroless base image in %s\n' "$DOCKERFILE" >&2
 	exit 1
 fi
 
@@ -20,10 +32,10 @@ cosign verify \
 	--certificate-oidc-issuer "$OIDC_ISSUER" \
 	--certificate-identity "$IDENTITY"
 
-echo "📄 Verifying SLSA provenance..."
+echo "📄 Verifying SPDX SBOM attestation..."
 cosign verify-attestation \
 	"$IMAGE" \
 	--certificate-oidc-issuer "$OIDC_ISSUER" \
 	--certificate-identity "$IDENTITY" --type="spdx"
 
-echo "✅ Base image provenance verified!"
+echo "✅ Base image signature and SPDX SBOM attestation checks passed."
